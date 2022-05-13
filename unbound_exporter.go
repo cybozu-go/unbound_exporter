@@ -15,6 +15,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -30,11 +31,13 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors/version"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/prometheus/common/promslog"
+	"golang.org/x/sys/unix"
 )
 
 var (
@@ -568,6 +571,7 @@ func (e *UnboundExporter) UnboundUp() bool {
 func main() {
 	var (
 		listenAddress = flag.String("web.listen-address", ":9167", "Address to listen on for web interface and telemetry.")
+		reusePort     = flag.Bool("web.reuse-port", false, "Add SO_REUSEPORT to listen socket.")
 		metricsPath   = flag.String("web.telemetry-path", "/metrics", "Path under which to expose metrics.")
 		unboundHost   = flag.String("unbound.host", "tcp://localhost:8953", "Unix or TCP address of Unbound control socket.")
 		unboundCa     = flag.String("unbound.ca", "/etc/unbound/unbound_server.pem", "Unbound server certificate.")
@@ -612,7 +616,27 @@ func main() {
 		}
 		log.Info("Listening", "address", address, "port", port)
 	}
-	err = http.ListenAndServe(*listenAddress, nil)
-	log.Error("Listen failed", "err", err.Error())
+	lc := net.ListenConfig{
+		Control: func(network, address string, c syscall.RawConn) error {
+			var operr error
+			fn := func(s uintptr) {
+				if *reusePort {
+					operr = unix.SetsockoptInt(int(s), unix.SOL_SOCKET, unix.SO_REUSEPORT, 1)
+				}
+			}
+			err := c.Control(fn)
+			if err != nil {
+				return err
+			}
+			return operr
+		},
+	}
+	l, err := lc.Listen(context.Background(), "tcp", *listenAddress)
+	if err != nil {
+		log.Error("Listen failed", "err", err.Error())
+		os.Exit(1)
+	}
+	err = http.Serve(l, nil)
+	log.Error("Serve failed", "err", err.Error())
 	os.Exit(1)
 }
