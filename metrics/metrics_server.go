@@ -2,12 +2,16 @@ package metrics
 
 import (
 	"bytes"
+	"context"
 	"html/template"
+	"net"
 	"net/http"
+	"syscall"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors/version"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"golang.org/x/sys/unix"
 
 	"github.com/letsencrypt/unbound_exporter/exporter"
 )
@@ -42,8 +46,10 @@ func homePageText(metricsPath, healthPath string) []byte {
 	return out.Bytes()
 }
 
-// NewMetricServer starts the http server on listenAddress
-func NewMetricServer(listenAddress, metricsPath, healthPath string, exp *exporter.UnboundExporter) error {
+// NewMetricServer starts the http server on listenAddress.
+// If reusePort is true, SO_REUSEPORT is set on the listen socket so that a new
+// process can bind the address while the old one is still shutting down.
+func NewMetricServer(listenAddress, metricsPath, healthPath string, reusePort bool, exp *exporter.UnboundExporter) error {
 	prometheus.MustRegister(exp)
 	prometheus.MustRegister(version.NewCollector("unbound_exporter"))
 
@@ -66,5 +72,24 @@ func NewMetricServer(listenAddress, metricsPath, healthPath string, exp *exporte
 		_, _ = w.Write(renderedHomePage)
 	})
 
-	return http.ListenAndServe(listenAddress, mux)
+	lc := net.ListenConfig{
+		Control: func(network, address string, c syscall.RawConn) error {
+			var operr error
+			fn := func(s uintptr) {
+				if reusePort {
+					operr = unix.SetsockoptInt(int(s), unix.SOL_SOCKET, unix.SO_REUSEPORT, 1)
+				}
+			}
+			err := c.Control(fn)
+			if err != nil {
+				return err
+			}
+			return operr
+		},
+	}
+	l, err := lc.Listen(context.Background(), "tcp", listenAddress)
+	if err != nil {
+		return err
+	}
+	return http.Serve(l, mux)
 }

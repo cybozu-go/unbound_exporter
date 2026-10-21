@@ -28,6 +28,7 @@ func main() {
 
 	var (
 		listenAddress = flag.String("web.listen-address", ":9167", "Address to listen on for web interface and telemetry.")
+		reusePort     = flag.Bool("web.reuse-port", false, "Add SO_REUSEPORT to listen socket.")
 		metricsPath   = flag.String("web.telemetry-path", "/metrics", "Path under which to expose metrics.")
 		healthPath    = flag.String("web.health-path", "/_healthz", "Path under which to expose healthcheck.")
 		unboundHost   = flag.String("unbound.host", "tcp://localhost:8953", "Unix or TCP address of Unbound control socket.")
@@ -45,7 +46,7 @@ func main() {
 	}
 
 	log.Info("Starting server", "address", *listenAddress)
-	err = metrics.NewMetricServer(*listenAddress, *metricsPath, *healthPath, exp)
+	err = metrics.NewMetricServer(*listenAddress, *metricsPath, *healthPath, *reusePort, exp)
 	if err != nil {
 		log.Error("Listen failed", "err", err.Error())
 		os.Exit(1)
